@@ -76,7 +76,7 @@ class CenterOfMass2d(nn.Module):
 
 
 class CenterOfMass3d(nn.Module):
-    def __init__(self, indexing="xy") -> None:
+    def __init__(self, indexing="xy", align_corners=True) -> None:
         """3d center-of-mass layer.
 
         Args:
@@ -84,10 +84,13 @@ class CenterOfMass3d(nn.Module):
                 If 'ij', uses matrix/image/voxel ordering.
                 If 'xy', uses Cartesian ordering.
                 See also: https://numpy.org/doc/stable/reference/generated/numpy.meshgrid.html.
+            align_corners: False places feature samples at voxel centers, as
+                required by grid_sample(align_corners=False).
         """
         super().__init__()
         assert indexing in ["xy", "ij"]
         self.indexing = indexing
+        self.align_corners = align_corners
 
     def forward(self, vol):
         """
@@ -97,15 +100,11 @@ class CenterOfMass3d(nn.Module):
         vol = F.relu(vol)
         n_batch, chs, dimz, dimy, dimx = vol.shape
         eps = 1e-8
-        arangex = (
-            torch.linspace(0, 1, dimx).float().view(1, 1, -1).repeat(n_batch, chs, 1)
-        )
-        arangey = (
-            torch.linspace(0, 1, dimy).float().view(1, 1, -1).repeat(n_batch, chs, 1)
-        )
-        arangez = (
-            torch.linspace(0, 1, dimz).float().view(1, 1, -1).repeat(n_batch, chs, 1)
-        )
+        def coordinates(size):
+            values = torch.linspace(0, 1, size) if self.align_corners else (torch.arange(size).float() + 0.5) / size
+            return values.float().view(1, 1, -1).repeat(n_batch, chs, 1)
+
+        arangex, arangey, arangez = coordinates(dimx), coordinates(dimy), coordinates(dimz)
 
         arangex, arangey, arangez = (
             arangex.to(vol.device),

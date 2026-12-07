@@ -397,8 +397,9 @@ class TPS(nn.Module):
         self,
         grid_shape,
         compute_on_subgrids=False,
+        align_corners=True,
     ):
-        grid = uniform_norm_grid(grid_shape).to(self.points_f)
+        grid = uniform_norm_grid(grid_shape, align_corners=align_corners).to(self.points_f)
 
         # Flatten the grid to (N x dim) array of voxel coordinates
         grid_flat = grid.reshape(1, -1, self.dim).to(self.points_f)

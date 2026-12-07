@@ -31,6 +31,7 @@ class KeyMorph(nn.Module):
         use_checkpoint=False,
         weight_keypoints=None,
         align_keypoints_in_real_world_coords=False,
+        voxel_center_coords=False,
     ):
         """KeyMorph pipeline in a single module. Used for training.
 
@@ -39,16 +40,20 @@ class KeyMorph(nn.Module):
         :param dim: Dimension
         :param keypoint_extractor: Keypoint extractor
         :param max_train_keypoints: Maximum number of keypoints to use during training
+        :param voxel_center_coords: Use voxel centers for paired 3D keypoints and
+            output grids, matching grid_sample(align_corners=False). Defaults to
+            the historical coordinate convention for existing callers.
         """
         super(KeyMorph, self).__init__()
         self.backbone = backbone
         self.num_keypoints = num_keypoints
         self.dim = dim
+        self.voxel_center_coords = voxel_center_coords
         if keypoint_layer == "com":
             if dim == 2:
                 self.keypoint_layer = CenterOfMass2d(indexing="ij")
             else:
-                self.keypoint_layer = CenterOfMass3d(indexing="ij")
+                self.keypoint_layer = CenterOfMass3d(indexing="ij", align_corners=not voxel_center_coords)
         else:
             if dim == 2:
                 self.keypoint_layer = LinearRegressor2d(num_keypoints * dim)
@@ -266,6 +271,7 @@ class KeyMorph(nn.Module):
             grid = keypoint_aligner.get_flow_field(
                 img_f.shape,
                 compute_on_subgrids=False if self.training else True,
+                align_corners=not self.voxel_center_coords,
             )
 
             if return_aligned_points:

@@ -3,6 +3,8 @@ import torch
 import numpy as np
 import torchio as tio
 import time
+import math
+from itertools import islice
 from torch.profiler import profile, record_function, ProfilerActivity
 
 from keymorph.utils import align_img, one_hot, one_hot_subsampled_pair
@@ -12,6 +14,39 @@ import keymorph.loss_ops as loss_ops
 from keymorph.pytorch_ssim import SSIM3D,MS_SSIM3D
 
 from scripts.script_utils import aggregate_dicts, aggregate_dicts, compute_metrics_and_loss
+
+
+def check_gradients(model):
+    """Inspect unscaled gradients and retain one weight to verify an update."""
+    squared_norm = 0.0
+    gradient_tensors = 0
+    watched = None
+    for name, parameter in model.named_parameters():
+        gradient = parameter.grad
+        if gradient is None:
+            continue
+        if not torch.isfinite(gradient).all():
+            raise FloatingPointError(f"Non-finite gradient in {name}")
+        norm = gradient.detach().float().norm().item()
+        squared_norm += norm * norm
+        gradient_tensors += 1
+        if watched is None and norm > 0:
+            watched = (name, parameter, parameter.detach().clone())
+    if watched is None or not math.isfinite(squared_norm) or squared_norm == 0:
+        raise RuntimeError("Training check requires finite, nonzero parameter gradients")
+    return {"gradient_l2": math.sqrt(squared_norm), "gradient_tensors": gradient_tensors}, watched
+
+
+def check_parameter_update(watched):
+    name, parameter, before = watched
+    if not torch.isfinite(parameter).all():
+        raise FloatingPointError(f"Non-finite parameter after optimizer step: {name}")
+    delta = (parameter.detach() - before).abs().max().item()
+    if delta == 0:
+        raise RuntimeError(f"Optimizer did not update {name}")
+    return {"updated_parameter": name, "parameter_update_max": delta}
+
+
 def print_dimension_info(fixed, moving):
     """Print detailed dimension information for debugging"""
     print("\n=== DIMENSION DEBUGGING INFO ===")
@@ -37,7 +72,7 @@ def print_dimension_info(fixed, moving):
         print(f"Moving segmentation dimensions: {seg_m.shape}")
 
 
-def run_train(train_loader, registration_model, optimizer, args):
+def run_train(train_loader, registration_model, optimizer, args, scaler=None):
     """Train for one epoch.
 
     Args:
@@ -48,8 +83,8 @@ def run_train(train_loader, registration_model, optimizer, args):
     """
     start_time = time.time()
 
-    if args.use_amp:
-        scaler = torch.cuda.amp.GradScaler()
+    if args.use_amp and scaler is None:
+        scaler = torch.amp.GradScaler("cuda", init_scale=getattr(args, "amp_init_scale", 65536.0))
 
     registration_model.train()
 
@@ -58,12 +93,11 @@ def run_train(train_loader, registration_model, optimizer, args):
     transform_type = args.transform_type
     loss_fn = args.loss_fn
     max_random_params = args.max_random_affine_augment_params
+    training_check = getattr(args, "training_check", False)
 
-    for step_idx, subjects in enumerate(train_loader):
+    for step_idx, subjects in enumerate(islice(train_loader, args.steps_per_epoch)):
         fixed, moving = subjects
         print_dimension_info(fixed,moving)
-        if step_idx == args.steps_per_epoch:
-            break
 
         # Get images and segmentations from TorchIO subject
         img_f, img_m = fixed["img"][tio.DATA], moving["img"][tio.DATA]
@@ -102,7 +136,10 @@ def run_train(train_loader, registration_model, optimizer, args):
             print("seg_f shape before one-hot: " + str(seg_f.shape))
             print("seg_m shape before one-hot: " + str(seg_m.shape))
 
-            if args.max_train_seg_channels is not None:
+            if getattr(args, "num_seg_classes", None) is not None:
+                seg_f = one_hot(seg_f, num_classes=args.num_seg_classes)
+                seg_m = one_hot(seg_m, num_classes=args.num_seg_classes)
+            elif args.max_train_seg_channels is not None:
                 seg_f, seg_m = one_hot_subsampled_pair(
                     seg_f.long(), seg_m.long(), args.max_train_seg_channels
                 )
@@ -153,7 +190,13 @@ def run_train(train_loader, registration_model, optimizer, args):
         # else:
         #     scale_augment = 1
         scale_augment = 1
-        if args.seg_available:
+        if getattr(args, "train_dataset", None) == "oasis":
+            # TorchIO already applies the selected OASIS augmentation while
+            # retaining physical geometry. The legacy extra warp uses endpoint
+            # grids and would resample even an identity augmentation.
+            if any(max_random_params):
+                raise ValueError("Use --aug_strategy for OASIS spatial augmentation; keep --max_random_affine_augment_params at zero")
+        elif args.seg_available:
             print("max random params: "+str(max_random_params))
             img_m, seg_m, aug_affine = random_affine_augment(
                 img_m,
@@ -170,7 +213,8 @@ def run_train(train_loader, registration_model, optimizer, args):
                 return_affine_matrix=True,
             )
         # # New moving affine matrix is the composition of the original affine matrix and the augmentation matrix
-        aff_m = torch.bmm(aff_m, aug_affine)
+        if getattr(args, "train_dataset", None) != "oasis":
+            aff_m = torch.bmm(aff_m, aug_affine)
 
         optimizer.zero_grad()
         with torch.set_grad_enabled(True):
@@ -233,15 +277,37 @@ def run_train(train_loader, registration_model, optimizer, args):
             )
 
         # Perform backward pass
+        if training_check and not torch.isfinite(loss):
+            raise FloatingPointError(f"Non-finite training loss at step {step_idx}")
         if args.use_amp:
             print("LOSS :" + str(loss))
             scaler.scale(loss).backward()
-            scaler.step(optimizer)
-            scaler.update()
+            if training_check:
+                scaler.unscale_(optimizer)
         else:
             print("LOSS :" + str(loss))
             loss.backward()
+
+        if training_check:
+            gradient_stats, watched = check_gradients(registration_model)
+
+        if args.use_amp:
+            scaler.step(optimizer)
+            scaler.update()
+        else:
             optimizer.step()
+
+        if training_check:
+            update_stats = check_parameter_update(watched)
+            check = {"epoch": args.curr_epoch, "step": step_idx + 1,
+                     "loss": loss.detach().item(), **gradient_stats, **update_stats,
+                     "fixed": str(fixed["img"]["path"][0]),
+                     "moving": str(moving["img"]["path"][0]),
+                     "amp_scale": scaler.get_scale() if args.use_amp else None,
+                     "tps_lambda": None if tps_lmbda is None else tps_lmbda.detach().item()}
+            args.training_check_steps.append(check)
+            print(f"[Training check] {check}")
+            del watched
 
         # Keypoint consistency loss
         # if args.kpconsistency_coeff > 0:
@@ -357,4 +423,6 @@ def run_train(train_loader, registration_model, optimizer, args):
                             )
                         ),
                     )
+    if training_check and len(res) != args.steps_per_epoch:
+        raise RuntimeError(f"Expected {args.steps_per_epoch} optimizer steps; got {len(res)}")
     return aggregate_dicts(res)

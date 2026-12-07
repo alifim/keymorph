@@ -2,6 +2,9 @@ import torch
 import numpy as np
 import torchio as tio
 import time
+from itertools import islice
+from contextlib import contextmanager
+import random
 
 from keymorph.utils import align_img, one_hot, one_hot_subsampled_pair
 
@@ -32,8 +35,36 @@ def print_dimension_info(fixed, moving):
         print(f"Moving segmentation dimensions: {seg_m.shape}")
 
 
-@torch.no_grad()
+@contextmanager
+def validation_random_state(args):
+    """Repeat OASIS validation draws without consuming training RNG state."""
+    if getattr(args, "train_dataset", None) != "oasis":
+        yield
+        return
+    python_state = random.getstate()
+    numpy_state = np.random.get_state()
+    seed = getattr(args, "val_sampling_seed", getattr(args, "seed", 23))
+    devices = list(range(torch.cuda.device_count())) if args.device.type == "cuda" else []
+    try:
+        with torch.random.fork_rng(devices=devices):
+            random.seed(seed)
+            np.random.seed(seed)
+            torch.random.default_generator.manual_seed(seed)
+            if devices:
+                torch.cuda.manual_seed_all(seed)
+            yield
+    finally:
+        random.setstate(python_state)
+        np.random.set_state(numpy_state)
+
+
 def run_val(val_loader, registration_model, args):
+    with validation_random_state(args):
+        return _run_val(val_loader, registration_model, args)
+
+
+@torch.no_grad()
+def _run_val(val_loader, registration_model, args):
     """Validate for one epoch.
 
     Args:
@@ -50,7 +81,9 @@ def run_val(val_loader, registration_model, args):
     transform_type = args.transform_type
     loss_fn = args.loss_fn
 
-    for step_idx, subjects in enumerate(val_loader):
+    limit = getattr(args, "early_stop_val_subjects", None)
+    batches = islice(val_loader, limit) if limit is not None else val_loader
+    for step_idx, subjects in enumerate(batches):
         fixed, moving = subjects
         print_dimension_info(fixed, moving)
         
@@ -88,7 +121,10 @@ def run_val(val_loader, registration_model, args):
             print("seg_f shape before one-hot: " + str(seg_f.shape))
             print("seg_m shape before one-hot: " + str(seg_m.shape))
 
-            if args.max_train_seg_channels is not None:
+            if getattr(args, "num_seg_classes", None) is not None:
+                seg_f = one_hot(seg_f, num_classes=args.num_seg_classes)
+                seg_m = one_hot(seg_m, num_classes=args.num_seg_classes)
+            elif args.max_train_seg_channels is not None:
                 seg_f, seg_m = one_hot_subsampled_pair(
                     seg_f.long(), seg_m.long(), args.max_train_seg_channels
                 )

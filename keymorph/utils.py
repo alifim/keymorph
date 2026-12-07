@@ -224,11 +224,23 @@ def one_hot_eval(asegs):
     return one_hot
 
 
-def one_hot(seg):
+def one_hot(seg, num_classes=None):
     """Converts a segmentation to one-hot encoding.
 
     seg: (N, 1, D, H, W) tensor of integer labels
+    num_classes: optional fixed label count; keeps channel i equal to label i,
+        including empty channels for labels absent from this volume.
     """
+    if num_classes is not None:
+        if seg.ndim != 5 or seg.shape[1] != 1:
+            raise ValueError("Expected segmentation shape (N, 1, D, H, W)")
+        labels = seg.long()
+        if (num_classes <= 0 or not torch.equal(seg, labels.to(seg.dtype))
+                or labels.min() < 0 or labels.max() >= num_classes):
+            raise ValueError(f"Segmentation labels must be integers from 0 to {num_classes - 1}")
+        encoded = torch.zeros((seg.shape[0], num_classes, *seg.shape[2:]),
+                              dtype=torch.float32, device=seg.device)
+        return encoded.scatter_(1, labels, 1)
     # seg = seg.long()
     # print("Unique class values:" + str(torch.unique(seg)))
     # return F.one_hot(seg)[:, 0].permute(0, 4, 1, 2, 3)
@@ -436,7 +448,10 @@ def uniform_voxel_grid(grid_shape, dim=3):
     return grid
 
 
-def uniform_norm_grid(grid_shape, dim=3):
+def uniform_norm_grid(grid_shape, dim=3, align_corners=True):
+    if not align_corners:
+        axes = [(torch.arange(size).float() + 0.5) * 2 / size - 1 for size in grid_shape[2:2 + dim]]
+        return torch.stack(torch.meshgrid(*axes, indexing="ij"), dim=-1)
     if dim == 2:
         x = torch.linspace(-1, 1, grid_shape[2])
         y = torch.linspace(-1, 1, grid_shape[3])

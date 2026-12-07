@@ -1,0 +1,106 @@
+#!/bin/bash
+#SBATCH --job-name=EvalOASIS
+#SBATCH --nodes=1
+#SBATCH --cpus-per-task=8
+#SBATCH --time=02:00:00
+#SBATCH --mem=64G
+#SBATCH --gres=gpu:1
+#SBATCH --partition=sablab-gpu
+#SBATCH --output=./job_out/%j-oasis-eval.out
+#SBATCH --error=./job_err/%j-oasis-eval.err
+
+set -euo pipefail
+
+if (( $# < 2 || $# > 3 )); then
+    echo "Usage: sbatch $0 /path/to/checkpoint.pth.tar {km|rkm} [number_of_pairs=1]" >&2
+    exit 2
+fi
+
+ROOT="/midtier/sablab/scratch/alm4065/keymorph"
+cd "$ROOT"
+LOAD_PATH="$1"
+MODEL="${2,,}"
+NUM_PAIRS="${3:-1}"
+case "$MODEL" in
+    km|rkm) ;;
+    *) echo "Model must be km or rkm" >&2; exit 2 ;;
+esac
+if [[ ! "$NUM_PAIRS" =~ ^([1-9]|1[0-9])$ ]]; then
+    echo "Number of pairs must be between 1 and 19" >&2
+    exit 2
+fi
+ARGS_FILE="$(dirname "$(dirname "$LOAD_PATH")")/args.json"
+if [[ ! -f "$LOAD_PATH" || ! -f "$ARGS_FILE" ]]; then
+    echo "Missing checkpoint or its run's args.json: $LOAD_PATH / $ARGS_FILE" >&2
+    exit 1
+fi
+
+source "$ROOT/.venv/bin/activate"
+export OMP_NUM_THREADS="${SLURM_CPUS_PER_TASK:-8}"
+export MKL_NUM_THREADS="$OMP_NUM_THREADS"
+export PYTHONUNBUFFERED=1
+RUN_ID="${SLURM_JOB_ID:-$(date -u +%Y%m%dT%H%M%SZ)}"
+
+# Read architecture and alignment settings from the checkpoint's manifest.
+# Both modes use the same weights; the coordinate flag below selects KM/RKM.
+metadata=$(python - "$ROOT" "$ARGS_FILE" "$MODEL" "$NUM_PAIRS" "$RUN_ID" <<'PY'
+import json
+import sys
+
+root, args_file, model, pairs, run_id = sys.argv[1:]
+with open(args_file) as file:
+    saved = json.load(file)
+required = (
+    "num_keypoints", "num_levels_for_unet", "num_truncated_layers_for_truncatedunet",
+    "backbone", "kp_layer", "norm_type", "dim", "loss_fn", "transform_type",
+    "lr", "weighted_kp_align", "use_amp", "use_checkpoint",
+)
+missing = [key for key in required if key not in saved]
+if missing:
+    raise SystemExit(f"Missing checkpoint settings in args.json: {', '.join(missing)}")
+if saved["dim"] != 3:
+    raise SystemExit("OASIS requires a 3D checkpoint")
+
+def emit(key, value):
+    if "\n" in str(value) or "\r" in str(value):
+        raise SystemExit(f"Invalid newline in {key}")
+    print(f"--{key}")
+    print(value)
+
+label = model.upper()
+stage = "pilot" if int(pairs) < 19 else "eval"
+emit("job_name", f"{stage}_{label}_OASIS_{saved['num_keypoints']}keypoints_{saved['transform_type']}_{run_id}")
+emit("save_dir", f"{root}/experiments/evaluate_{label}_OASIS_{saved['num_keypoints']}keypoints")
+for key in required[:-2]:
+    if saved[key] is not None:
+        emit(key, saved[key])
+for key in ("max_train_keypoints", "num_subgrids", "lambda_dispersion", "lambda_mask", "loss_alpha", "seed"):
+    if key in saved and saved[key] is not None:
+        emit(key, saved[key])
+for key in ("use_amp", "use_checkpoint"):
+    if saved[key]:
+        print(f"--{key}")
+if model == "rkm":
+    print("--align_keypoints_in_real_world_coords")
+PY
+)
+mapfile -t model_flags <<< "$metadata"
+
+command=(
+    python -u "$ROOT/scripts/run.py"
+    --run_mode eval
+    --load_path "$LOAD_PATH"
+    --train_dataset oasis
+    --data_path "$ROOT/dataset/oasis_l2r2021"
+    --batch_size 1
+    --num_workers 1
+    --aug_strategy baseline
+    --early_stop_eval_subjects "$NUM_PAIRS"
+    "${model_flags[@]}"
+)
+if [[ "${OASIS_DRY_RUN:-0}" == "1" ]]; then
+    printf '%q ' "${command[@]}"
+    printf '\n'
+else
+    "${command[@]}"
+fi

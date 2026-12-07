@@ -1,4 +1,5 @@
 import torchio as tio
+from copy import deepcopy
 from keymorph.utils import rescale_intensity
 
 # 1. The baseline validation transform (never changes)
@@ -27,11 +28,17 @@ AUGMENTATION_STRATEGIES = {
 }
 
 # 3. Create a simple retrieval function
-def get_train_transform(strategy_name):
+def get_train_transform(strategy_name, preserve_labels=False):
     if strategy_name not in AUGMENTATION_STRATEGIES:
         raise ValueError(f"Unknown augmentation strategy: '{strategy_name}'. "
                          f"Available strategies: {list(AUGMENTATION_STRATEGIES.keys())}")
-    return AUGMENTATION_STRATEGIES[strategy_name]
+    transform = AUGMENTATION_STRATEGIES[strategy_name]
+    if preserve_labels:
+        transform = deepcopy(transform)
+        for component in transform.transforms:
+            if isinstance(component, tio.Lambda) and component.function is rescale_intensity:
+                component.types_to_apply = [tio.INTENSITY]
+    return transform
 
 EVAL_METRICS = [
     "mse",

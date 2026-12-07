@@ -39,7 +39,7 @@ class AffineTransform(nn.Module):
         square[:, : self.dim, : self.dim + 1] = matrix
         return square
 
-    def affine_grid(self, grid_shape):
+    def affine_grid(self, grid_shape, align_corners=True):
         """Create a grid of affine transformed coordinates with specified shape to be used in F.grid_sample().
 
         Args:
@@ -49,7 +49,7 @@ class AffineTransform(nn.Module):
         Returns:
             transformed_grid (bs, 1, H, W, D, dim): Affine grid in [-1, 1] space
         """
-        grid = uniform_norm_grid(grid_shape, dim=self.dim)
+        grid = uniform_norm_grid(grid_shape, dim=self.dim, align_corners=align_corners)
 
         # Flatten the grid to (N x dim) array of voxel coordinates
         grid_flat = (
@@ -78,7 +78,7 @@ class AffineTransform(nn.Module):
         Args:
             grid_shape (bs, 1, H, W, D): Shape of the grid to create
         """
-        grid = self.affine_grid(grid_shape)
+        grid = self.affine_grid(grid_shape, align_corners=kwargs.get("align_corners", True))
         # Flip because grid_sample expects 'xy' ordering.
         # See make_base_grid_5d() in https://github.com/pytorch/pytorch/blob/main/aten/src/ATen/native/AffineGridGenerator.cpp
         return grid.flip(-1)

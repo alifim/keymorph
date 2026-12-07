@@ -17,7 +17,7 @@ from keymorph.model import KeyMorph
 from keymorph import utils as keymorph_utils
 from keymorph.viz_tools import imshow_img_and_points_3d
 
-from dataset import csv_dataset, ixi_dataset
+from dataset import csv_dataset, ixi_dataset, oasis_dataset
 import scripts.hyperparameters as hps
 from scripts.train import run_train
 from scripts.val import run_val
@@ -160,7 +160,7 @@ def parse_args():
         "--train_dataset",
         type=str,
         required=True,
-        help="Training dataset to use",
+        help="Training dataset to use: csv, ixi, or oasis",
     )
     parser.add_argument(
         "--mix_modalities",
@@ -235,6 +235,14 @@ def parse_args():
     parser.add_argument("--dim", type=int, default=3)
     parser.add_argument("--use_amp", action="store_true", help="Use AMP")
     parser.add_argument(
+        "--training_check", action="store_true",
+        help="Check OASIS training losses, gradients, weight updates, and GPU memory",
+    )
+    parser.add_argument(
+        "--early_stop_val_subjects", type=int, default=None,
+        help="Limit validation pairs for a short training check; default validates all pairs",
+    )
+    parser.add_argument(
         "--early_stop_eval_subjects",
         type=int,
         default=None,
@@ -275,6 +283,18 @@ def parse_args():
     )
 
     args = parser.parse_args()
+    if args.training_check and (args.run_mode != "train" or args.train_dataset != "oasis"):
+        parser.error("--training_check requires --run_mode train --train_dataset oasis")
+    if args.early_stop_val_subjects is not None and args.early_stop_val_subjects < 1:
+        parser.error("--early_stop_val_subjects must be positive")
+    if args.training_check and (args.epochs < 1 or args.steps_per_epoch < 1):
+        parser.error("Training checks require positive epochs and steps_per_epoch")
+    # OASIS uses voxel centers consistently with grid_sample(align_corners=False).
+    # Persist the convention in args.json; older datasets keep their defaults.
+    args.voxel_center_coords = args.train_dataset == "oasis"
+    # Large-volume OASIS backward passes overflow at the default 65536 scale.
+    args.amp_init_scale = 128.0 if args.train_dataset == "oasis" else 65536.0
+    args.val_sampling_seed = args.seed if args.train_dataset == "oasis" else None
     return args
 
 
@@ -328,6 +348,10 @@ def get_data(train_transform, val_transform, args):
         dataset = csv_dataset.CSVDataset(args.data_path)
     elif args.train_dataset == "ixi":
         dataset = ixi_dataset.IXIDataset(args.data_path)
+    elif args.train_dataset == "oasis":
+        if args.max_train_seg_channels is not None:
+            raise ValueError("OASIS uses all 36 label channels; omit --max_train_seg_channels")
+        dataset = oasis_dataset.OASISDataset(args.data_path)
     else:
         raise ValueError('Invalid dataset "{}"'.format(args.train_dataset))
 
@@ -338,8 +362,10 @@ def get_data(train_transform, val_transform, args):
         train_transform=train_transform,
         val_transform=val_transform,
         list_of_test_mods=hps.EVAL_UNI_NAMES,
+        seed=getattr(args, "seed", 23),
     )
     args.seg_available = dataset.seg_available
+    args.num_seg_classes = getattr(dataset, "num_seg_classes", None)
     return loaders_dict
 
 
@@ -407,6 +433,7 @@ def get_model(args):
         max_train_keypoints=args.max_train_keypoints,
         weight_keypoints=args.weighted_kp_align,
         align_keypoints_in_real_world_coords=args.align_keypoints_in_real_world_coords,
+        voxel_center_coords=getattr(args, "voxel_center_coords", False),
     )
     registration_model.to(args.device)
     script_utils.summary(registration_model)
@@ -430,13 +457,16 @@ def main():
         print("WARNING! No GPU available, using the CPU instead...")
         args.device = torch.device("cpu")
     print("Number of GPUs: {}".format(torch.cuda.device_count()))
+    if args.training_check and args.device.type != "cuda":
+        raise RuntimeError("The OASIS training check requires a Slurm GPU allocation")
 
     # Set seed
     set_seed(args)
 
     # Data
-    train_transform = hps.get_train_transform(args.aug_strategy)
-    val_transform = hps.VAL_TRANSFORM
+    preserve_labels = args.train_dataset == "oasis"
+    train_transform = hps.get_train_transform(args.aug_strategy, preserve_labels=preserve_labels)
+    val_transform = hps.get_train_transform("baseline", preserve_labels=True) if preserve_labels else hps.VAL_TRANSFORM
     loaders = get_data(train_transform, val_transform, args)
 
     # Model
@@ -455,17 +485,31 @@ def main():
             )
     if args.load_path is not None:
         print(f"Loading checkpoint from {args.load_path}")
-        ckpt_state, registration_model, optimizer = script_utils.load_checkpoint(
-            args.load_path,
-            registration_model,
-            optimizer,
-            device=args.device,
-        )
+        if args.train_dataset == "oasis" and args.run_mode == "train" and not args.resume:
+            ckpt_state, registration_model = script_utils.load_checkpoint(
+                args.load_path, registration_model, device=args.device,
+            )
+            del ckpt_state
+            print("Initialized OASIS weights; Adam starts fresh at the requested learning rate.")
+        else:
+            ckpt_state, registration_model, optimizer = script_utils.load_checkpoint(
+                args.load_path,
+                registration_model,
+                optimizer,
+                device=args.device,
+            )
 
     if args.run_mode == "eval":
         assert args.load_path is not None, "Need to load a checkpoint for eval"
         assert args.batch_size == 1, ":("
         registration_model.eval()
+
+        if args.train_dataset == "oasis":
+            from scripts.oasis_register_eval import run_oasis_eval
+
+            run_oasis_eval(loaders["eval"], registration_model, args)
+            print("\nOASIS 2021 evaluation done!")
+            return
 
         list_of_eval_unimodal_names = hps.EVAL_UNI_NAMES
         list_of_eval_multimodal_names = hps.EVAL_MULTI_NAMES
@@ -614,6 +658,14 @@ def main():
         # --- Standard Training Mode ---
         train_loss = []
         best_val_loss = float('inf') # Track the best validation metric
+        # Retain the OASIS scaler across epochs so its adaptive state persists.
+        training_scaler = (
+            torch.amp.GradScaler("cuda", init_scale=args.amp_init_scale)
+            if args.use_amp and args.train_dataset == "oasis" else None
+        )
+        if args.training_check:
+            args.training_check_steps = []
+            torch.cuda.reset_peak_memory_stats(args.device)
 
         if args.use_wandb and not args.debug_mode:
             initialize_wandb(args)
@@ -627,6 +679,13 @@ def main():
             if os.path.isfile(best_path):
                 best_state = torch.load(best_path, map_location="cpu", weights_only=False)
                 best_val_loss = min(best_val_loss, best_state["val_loss"])
+            optimizer_steps = sorted({
+                int(state["step"]) for state in optimizer.state.values() if "step" in state
+            })
+            print(f"Resuming at epoch {start_epoch}/{args.epochs}; "
+                  f"best validation loss {best_val_loss:.8f}; "
+                  f"optimizer steps {optimizer_steps}; "
+                  f"learning rates {[group['lr'] for group in optimizer.param_groups]}")
         else:
             start_epoch = 1
 
@@ -641,6 +700,7 @@ def main():
                 registration_model,
                 optimizer,
                 args,
+                scaler=training_scaler,
             )
             
             # 2. VALIDATE (New Step)
@@ -650,6 +710,10 @@ def main():
                 registration_model,
                 args,
             )
+            if args.training_check:
+                for stage, stats in (("training", epoch_stats), ("validation", val_stats)):
+                    if "loss" not in stats or not all(np.isfinite(value) for value in stats.values()):
+                        raise FloatingPointError(f"Missing or non-finite {stage} metrics: {stats}")
             val_loss = val_stats["loss"]
             is_best = val_loss < best_val_loss
             best_val_loss = min(best_val_loss, val_loss)
@@ -677,6 +741,12 @@ def main():
                     "val_loss": val_loss,
                     "best_val_loss": best_val_loss,
                 }
+
+                if args.resume and args.train_dataset == "csv":
+                    last_path = args.model_ckpt_dir / "last_model.pth.tar"
+                    temporary = last_path.with_suffix(last_path.suffix + ".tmp")
+                    torch.save(state, temporary)
+                    os.replace(temporary, last_path)
                 
                 # Save regular interval checkpoint
                 if epoch % args.log_interval == 0:
@@ -695,6 +765,38 @@ def main():
                         state,
                         os.path.join(args.model_ckpt_dir, f"best_val_model.pth.tar")
                     )
+
+            if args.training_check:
+                torch.cuda.synchronize(args.device)
+                validation_count = len(loaders["val"].dataset)
+                report = {
+                    "complete": epoch == args.epochs,
+                    "model": "RKM" if args.align_keypoints_in_real_world_coords else "KM",
+                    "num_keypoints": args.num_keypoints,
+                    "num_seg_classes": args.num_seg_classes,
+                    "loss_fn": args.loss_fn,
+                    "transform_type": args.transform_type,
+                    "aug_strategy": args.aug_strategy,
+                    "seed": args.seed,
+                    "initial_checkpoint": args.load_path,
+                    "checkpoint": str(args.model_ckpt_dir / "best_val_model.pth.tar"),
+                    "epochs": args.epochs,
+                    "steps_per_epoch": args.steps_per_epoch,
+                    "optimizer_steps": len(args.training_check_steps),
+                    "optimizer_lrs": [group["lr"] for group in optimizer.param_groups],
+                    "amp_init_scale": args.amp_init_scale if args.use_amp else None,
+                    "steps": args.training_check_steps,
+                    "validation_pairs": min(validation_count, args.early_stop_val_subjects or validation_count),
+                    "train_stats": epoch_stats,
+                    "val_stats": val_stats,
+                    "gpu": torch.cuda.get_device_name(args.device),
+                    "peak_allocated_gib": torch.cuda.max_memory_allocated(args.device) / 2**30,
+                    "peak_reserved_gib": torch.cuda.max_memory_reserved(args.device) / 2**30,
+                    "gpu_total_gib": torch.cuda.get_device_properties(args.device).total_memory / 2**30,
+                }
+                save_dict_as_json(report, args.model_dir / "training_check.json")
+                print(f"[Training check] Passed {len(args.training_check_steps)} optimizer steps; "
+                      f"peak GPU allocation {report['peak_allocated_gib']:.2f} GiB")
 
 
 if __name__ == "__main__":

@@ -1,0 +1,114 @@
+"""Prepare Learn2Reg OASIS CSVs using the official validation split.
+
+Run from the repository root: python scripts/prepare_oasis.py
+"""
+
+import argparse
+import csv
+import hashlib
+import json
+from pathlib import Path
+
+
+DEFAULT_DATA_ROOT = Path(__file__).resolve().parents[1] / "dataset/oasis_l2r2021"
+
+
+def prepare_oasis(data_root):
+    data_root = Path(data_root).resolve()
+    dataset_root = data_root / "raw/OASIS"
+    manifest_path = dataset_root / "OASIS_dataset.json"
+    config_path = data_root / "metadata/OASIS_VAL_evaluation_config.json"
+    manifest = json.loads(manifest_path.read_text())
+    config = json.loads(config_path.read_text())
+    pairs = config["eval_pairs"]
+    if not pairs or pairs != manifest["registration_val"]:
+        raise ValueError("Dataset and evaluator validation pairs must agree and be nonempty")
+
+    records = {entry["image"]: entry for entry in manifest["training"]}
+    if len(records) != len(manifest["training"]):
+        raise ValueError("Duplicate image in the OASIS training manifest")
+    val_images = {pair[side] for pair in pairs for side in ("fixed", "moving")}
+    if not val_images.issubset(records):
+        raise ValueError("Validation images are missing from the dataset manifest")
+    if any(pair["fixed"] == pair["moving"] for pair in pairs):
+        raise ValueError("Official validation pairs must contain different subjects")
+
+    original_pair_path = data_root / "metadata/learn2reg2021_pairs_val.csv"
+    mapping_path = data_root / "metadata/learn2reg2021_validation_mapping.json"
+    original_pairs = None
+    if original_pair_path.is_file() or mapping_path.is_file():
+        mapping = json.loads(mapping_path.read_text())
+        if hashlib.sha256(original_pair_path.read_bytes()).hexdigest() != mapping["pairs_csv_sha256"]:
+            raise ValueError("The original 2021 pair CSV changed; rerun scripts/verify_oasis_2021.py")
+        with original_pair_path.open(newline="") as file:
+            original_pairs = list(csv.DictReader(file, skipinitialspace=True))
+        translated_pairs = [{side: mapping["subjects"][str(int(row[side]))]["image"]
+                             for side in ("fixed", "moving")} for row in original_pairs]
+        if translated_pairs != pairs:
+            raise ValueError("Verified original 2021 pairs do not match the repackaged validation pairs")
+
+    def paths(entry):
+        result = {}
+        for field, key in (("img_path", "image"), ("seg_path", "label"), ("mask_path", "mask")):
+            path = (dataset_root / entry[key]).resolve()
+            if not path.is_relative_to(dataset_root):
+                raise ValueError(f"Data path escapes the OASIS directory: {path}")
+            if not path.is_file():
+                raise FileNotFoundError(path)
+            result[field] = str(path)
+        return result
+
+    # Check all required files before writing either CSV. Never rewrite image data.
+    all_paths = {image: paths(entry) for image, entry in records.items()}
+    train_rows = [
+        {**all_paths[image], "modality": "MR", "train": "true"}
+        for image in records if image not in val_images
+    ]
+    if len(train_rows) < 2:
+        raise ValueError("At least two training subjects are required")
+    val_rows = []
+    for index, pair in enumerate(pairs):
+        row = {"train": "false"}
+        for side in ("fixed", "moving"):
+            row.update({f"{side}_{field}": value for field, value in all_paths[pair[side]].items()})
+            if original_pairs is not None:
+                row[f"{side}_case_id_2021"] = f"{int(original_pairs[index][side]):04d}"
+        val_rows.append(row)
+
+    csv_paths = (data_root / "train_subjects.csv", data_root / "val_pairs.csv")
+    for path, rows in zip(csv_paths, (train_rows, val_rows)):
+        with path.open("w", newline="") as file:
+            writer = csv.DictWriter(file, fieldnames=list(rows[0]))
+            writer.writeheader()
+            writer.writerows(rows)
+
+    summary = {
+        "dataset_root": str(dataset_root),
+        "dataset_manifest": str(manifest_path),
+        "validation_config": str(config_path),
+        "training_subjects": len(train_rows),
+        "training_pairs": len(train_rows) * (len(train_rows) - 1),
+        "validation_subjects": len(val_images),
+        "validation_pairs": len(val_rows),
+        "validation_images": sorted(val_images),
+        "label_ids": list(range(36)),
+        "original_2021_pairs_verified": original_pairs is not None,
+    }
+    (data_root / "split_summary.json").write_text(json.dumps(summary, indent=2) + "\n")
+    return summary
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--data-root", type=Path, default=DEFAULT_DATA_ROOT,
+                        help="Directory containing raw/OASIS and metadata/")
+    args = parser.parse_args()
+    summary = prepare_oasis(args.data_root)
+    print(f"Training: {summary['training_subjects']} subjects; distinct ordered pairs generated by the loader")
+    print(f"Validation: {summary['validation_subjects']} subjects, {summary['validation_pairs']} official pairs")
+    print(f"CSVs: {args.data_root.resolve() / 'train_subjects.csv'}")
+    print(f"      {args.data_root.resolve() / 'val_pairs.csv'}")
+
+
+if __name__ == "__main__":
+    main()

@@ -14,15 +14,15 @@ source /midtier/sablab/scratch/alm4065/keymorph/.venv/bin/activate
 
 #!/bin/bash
 
-JOB_NAME_PREFIX="train_ADNI"
+JOB_NAME_PREFIX="train_AbdominalMRI"
 NUM_LEVELS_FOR_UNET=5
 NUM_KEYPOINTS=64
 BATCH_SIZE=1
 LEARNING_RATE=3e-6
-LOSS_FN="dice"
-TRANSFORM_TYPE="tps_uniform"
+LOSS_FN="${1:-dice+ssim}"
+TRANSFORM_TYPE="affine"
 LAMBDA_MASK=0.5
-LAMBDA_DISPERSION=0.5
+LAMBDA_DISPERSION="${2:-0.5}"
 AUG_STRATEGY="baseline"
 JOB_NAME="${JOB_NAME_PREFIX}_lambdamask${LAMBDA_MASK}_lambdadispersion${LAMBDA_DISPERSION}_augstrategy${AUG_STRATEGY}_numlevels${NUM_LEVELS_FOR_UNET}_keypoints${NUM_KEYPOINTS}_batch${BATCH_SIZE}_lr${LEARNING_RATE}_loss${LOSS_FN}_transform${TRANSFORM_TYPE}"
 
@@ -39,8 +39,6 @@ python /midtier/sablab/scratch/alm4065/keymorph/scripts/run.py \
     --aug_strategy ${AUG_STRATEGY} \
     --transform_type ${TRANSFORM_TYPE} \
     --train_dataset csv \
-    --data_path /midtier/sablab/scratch/alm4065/keymorph/dataset/adni_lowest_10_percent_pairs.csv \
-    --save_dir /midtier/sablab/scratch/alm4065/keymorph/experiments/train_ADNI_64keypoints \
     --visualize \
     --use_amp \
     --weighted_kp_align power \
@@ -52,4 +50,6 @@ python /midtier/sablab/scratch/alm4065/keymorph/scripts/run.py \
     --wandb_kwargs project=keymorph name=${JOB_NAME} dir=/midtier/sablab/scratch/alm4065/wandb/ \
     --lr ${LEARNING_RATE} \
     --epochs 20000 \
+    --data_path "/midtier/sablab/scratch/alm4065/keymorph/dataset/new_data_pairs_preprocessed.csv" \
+    --save_dir "/midtier/sablab/scratch/alm4065/keymorph/experiments/train_AbdominalMRI_64keypoints" \
     --load_path "/midtier/sablab/scratch/omt4002/keymorph/expriments/pretraining_real_world_coordinates/__pretrain__pretrain_noaffineaug_ax_and_cor_tocanonical_numlevels5_same_mod_training_64_power_weighted_keypoints64_batch1_lr3e-06/checkpoints/pretrained_epoch15000_model.pth.tar"

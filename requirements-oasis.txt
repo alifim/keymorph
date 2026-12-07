@@ -1,0 +1,2 @@
+# Additional dependency for the Learn2Reg 2021 Task 3 scorer.
+surface-distance==0.1

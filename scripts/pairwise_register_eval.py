@@ -133,7 +133,10 @@ def run_eval(
                     # One-hot encode segmentations
                     # seg_f = one_hot_eval_abdominal(seg_f)
                     # seg_m = one_hot_eval_abdominal(seg_m)
-                    if len(np.unique(seg_f)) == 5 and len(np.unique(seg_m)) == 5:
+                    if getattr(args, "num_seg_classes", None) is not None:
+                        seg_f = one_hot(seg_f, num_classes=args.num_seg_classes)
+                        seg_m = one_hot(seg_m, num_classes=args.num_seg_classes)
+                    elif len(np.unique(seg_f)) == 5 and len(np.unique(seg_m)) == 5:
 
                         seg_f = one_hot(seg_f)
                         seg_m = one_hot(seg_m)

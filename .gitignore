@@ -15,6 +15,7 @@ scripts/*.png
 # Dataset
 dataset/*.csv
 dataset/abdominal_mri
+dataset/oasis_l2r2021
 
 # Logs
 job_err/
