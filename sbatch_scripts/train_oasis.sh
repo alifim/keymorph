@@ -45,6 +45,21 @@ case "$TRANSFORM_TYPE" in
     *) echo "Transform must be affine or tps_uniform" >&2; exit 2 ;;
 esac
 
+# Optional resolution experiment: resample subject groups A and B to (R, A, S) spacings, e.g.
+#   GROUP_A="1 1 2" GROUP_B="1 2 1" sbatch --time=12:00:00 train_oasis.sh CKPT rkm train
+GROUP_FLAGS=()
+GROUP_TAG=""
+if [[ -n "${GROUP_A:-}" || -n "${GROUP_B:-}" ]]; then
+    read -r -a group_a <<< "${GROUP_A:-}"
+    read -r -a group_b <<< "${GROUP_B:-}"
+    if (( ${#group_a[@]} != 3 || ${#group_b[@]} != 3 )); then
+        echo "GROUP_A and GROUP_B must each be three spacings, e.g. GROUP_A=\"1 1 2\" GROUP_B=\"1 2 1\"" >&2
+        exit 2
+    fi
+    GROUP_FLAGS=(--oasis_group_a_spacing "${group_a[@]}" --oasis_group_b_spacing "${group_b[@]}")
+    GROUP_TAG="_A$(IFS=x; echo "${group_a[*]}")_B$(IFS=x; echo "${group_b[*]}")"
+fi
+
 ARGS_FILE="$(dirname "$(dirname "$LOAD_PATH")")/args.json"
 DATA_PATH="$ROOT/dataset/oasis_l2r2021"
 for required_path in "$LOAD_PATH" "$ARGS_FILE" "$DATA_PATH/train_subjects.csv" "$DATA_PATH/val_pairs.csv"; do
@@ -59,11 +74,11 @@ RUN_ID="${SLURM_JOB_ID:-$(date -u +%Y%m%dT%H%M%SZ)}"
 
 # Copy the pretrained architecture. OASIS training uses Dice and the explicit
 # transform above; its optimizer starts fresh. KM/RKM share all other settings.
-metadata=$(python - "$ROOT" "$ARGS_FILE" "$MODEL" "$STAGE" "$TRANSFORM_TYPE" "$RUN_ID" <<'PY'
+metadata=$(python - "$ROOT" "$ARGS_FILE" "$MODEL" "$STAGE" "$TRANSFORM_TYPE" "$RUN_ID" "$GROUP_TAG" <<'PY'
 import json
 import sys
 
-root, args_file, model, stage, transform, run_id = sys.argv[1:]
+root, args_file, model, stage, transform, run_id, group_tag = sys.argv[1:]
 with open(args_file) as file:
     saved = json.load(file)
 required = (
@@ -84,7 +99,7 @@ def emit(key, value):
 
 label = model.upper()
 folder = "train_checks" if stage == "check" else "train"
-emit("job_name", f"{stage}_{label}_OASIS_{saved['num_keypoints']}keypoints_lossdice_transform{transform}_augstrategybaseline_{run_id}")
+emit("job_name", f"{stage}_{label}_OASIS_{saved['num_keypoints']}keypoints_lossdice_transform{transform}_augstrategybaseline{group_tag}_{run_id}")
 emit("save_dir", f"{root}/experiments/{folder}_{label}_OASIS_{saved['num_keypoints']}keypoints")
 for key in required[:-2]:
     if saved[key] is not None:
@@ -117,6 +132,7 @@ command=(
     --steps_per_epoch "$STEPS_PER_EPOCH"
     "${training_flags[@]}"
     "${model_flags[@]}"
+    ${GROUP_FLAGS[@]+"${GROUP_FLAGS[@]}"}
 )
 if [[ "${OASIS_DRY_RUN:-0}" == "1" ]]; then
     printf '%q ' "${command[@]}"

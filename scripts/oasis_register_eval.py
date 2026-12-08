@@ -37,6 +37,9 @@ def _run_oasis_eval(loader, registration_model, args):
                      "aug_strategy": args.aug_strategy, "lambda_dispersion": args.lambda_dispersion,
                      "checkpoint": str(args.load_path)}
     configuration["voxel_center_coords"] = getattr(registration_model, "voxel_center_coords", False)
+    configuration["group_a_spacing"] = getattr(args, "oasis_group_a_spacing", None)
+    configuration["group_b_spacing"] = getattr(args, "oasis_group_b_spacing", None)
+    configuration["group_seed"] = getattr(args, "oasis_group_seed", None)
     configuration["sampling_seed"] = getattr(args, "val_sampling_seed", getattr(args, "seed", 23))
     cases = []
     # Invalidate a previous completion marker before a new run, and retain each

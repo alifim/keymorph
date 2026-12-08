@@ -69,7 +69,13 @@ def emit(key, value):
 
 label = model.upper()
 stage = "pilot" if int(pairs) < 19 else "eval"
-emit("job_name", f"{stage}_{label}_OASIS_{saved['num_keypoints']}keypoints_{saved['transform_type']}_{run_id}")
+# Evaluate a resolution-experiment checkpoint at the same group spacings it was trained with.
+spacings = [saved.get(f"oasis_group_{group}_spacing") for group in ("a", "b")]
+group_tag = ""
+if all(spacings):
+    group_tag = "_" + "_".join(f"{name}{'x'.join(f'{value:g}' for value in spacing)}"
+                               for name, spacing in zip(("A", "B"), spacings))
+emit("job_name", f"{stage}_{label}_OASIS_{saved['num_keypoints']}keypoints_{saved['transform_type']}{group_tag}_{run_id}")
 emit("save_dir", f"{root}/experiments/evaluate_{label}_OASIS_{saved['num_keypoints']}keypoints")
 for key in required[:-2]:
     if saved[key] is not None:
@@ -80,6 +86,12 @@ for key in ("max_train_keypoints", "num_subgrids", "lambda_dispersion", "lambda_
 for key in ("use_amp", "use_checkpoint"):
     if saved[key]:
         print(f"--{key}")
+if all(spacings):
+    for group, spacing in zip(("a", "b"), spacings):
+        print(f"--oasis_group_{group}_spacing")
+        for value in spacing:
+            print(value)
+    emit("oasis_group_seed", saved.get("oasis_group_seed", 23))
 if model == "rkm":
     print("--align_keypoints_in_real_world_coords")
 PY

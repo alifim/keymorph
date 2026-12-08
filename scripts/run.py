@@ -163,6 +163,26 @@ def parse_args():
         help="Training dataset to use: csv, ixi, or oasis",
     )
     parser.add_argument(
+        "--oasis_group_a_spacing",
+        type=float,
+        nargs=3,
+        default=None,
+        help="OASIS only: resample group A subjects to this (R, A, S) spacing in mm, e.g. 1 1 2",
+    )
+    parser.add_argument(
+        "--oasis_group_b_spacing",
+        type=float,
+        nargs=3,
+        default=None,
+        help="OASIS only: resample group B subjects to this (R, A, S) spacing in mm, e.g. 1 2 1",
+    )
+    parser.add_argument(
+        "--oasis_group_seed",
+        type=int,
+        default=23,
+        help="OASIS only: seed for the deterministic A/B subject split",
+    )
+    parser.add_argument(
         "--mix_modalities",
         action="store_true",
         help="Whether or not to mix modalities amongst image pairs",
@@ -285,6 +305,14 @@ def parse_args():
     args = parser.parse_args()
     if args.training_check and (args.run_mode != "train" or args.train_dataset != "oasis"):
         parser.error("--training_check requires --run_mode train --train_dataset oasis")
+    group_spacings = (args.oasis_group_a_spacing, args.oasis_group_b_spacing)
+    if any(spacing is not None for spacing in group_spacings):
+        if args.train_dataset != "oasis":
+            parser.error("--oasis_group_*_spacing requires --train_dataset oasis")
+        if any(spacing is None for spacing in group_spacings):
+            parser.error("Give both --oasis_group_a_spacing and --oasis_group_b_spacing")
+        if any(value <= 0 for spacing in group_spacings for value in spacing):
+            parser.error("OASIS group spacings must be positive")
     if args.early_stop_val_subjects is not None and args.early_stop_val_subjects < 1:
         parser.error("--early_stop_val_subjects must be positive")
     if args.training_check and (args.epochs < 1 or args.steps_per_epoch < 1):
@@ -351,7 +379,13 @@ def get_data(train_transform, val_transform, args):
     elif args.train_dataset == "oasis":
         if args.max_train_seg_channels is not None:
             raise ValueError("OASIS uses all 36 label channels; omit --max_train_seg_channels")
-        dataset = oasis_dataset.OASISDataset(args.data_path)
+        group_spacings = None
+        if args.oasis_group_a_spacing is not None:
+            group_spacings = {"A": tuple(args.oasis_group_a_spacing), "B": tuple(args.oasis_group_b_spacing)}
+        dataset = oasis_dataset.OASISDataset(args.data_path, group_spacings=group_spacings,
+                                             group_seed=args.oasis_group_seed)
+        if group_spacings is not None:
+            print(f"OASIS group spacings {group_spacings}, subjects per group {dataset.group_counts()}")
     else:
         raise ValueError('Invalid dataset "{}"'.format(args.train_dataset))
 
@@ -569,6 +603,8 @@ def main():
             start_epoch = ckpt_state["epoch"] + 1
             # Load random keypoints from checkpoint
             ref_points = ckpt_state["ref_points"]
+            # run_pretrain only reads the reference points.
+            ref_subject = {"points": ref_points}
         else:
             start_epoch = 1
             # Extract random keypoints from reference subject, which is any random training subject

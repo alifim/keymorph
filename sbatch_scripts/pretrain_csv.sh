@@ -12,10 +12,15 @@
 
 source /midtier/sablab/scratch/alm4065/keymorph/.venv/bin/activate
 
+# Usage: sbatch pretrain_csv.sh [num_keypoints=64] [epochs=15000]
+# Continue a run that hit the time limit (same arguments, newest checkpoint in its folder):
+#   RESUME=1 sbatch pretrain_csv.sh 256
+
 # --- Parameters ---
 JOB_NAME_PREFIX="pretrain_AbdominalMRI"
 NUM_LEVELS_FOR_UNET=5
-NUM_KEYPOINTS=64
+NUM_KEYPOINTS="${1:-64}"
+EPOCHS="${2:-15000}"
 LOSS_FN="mse"
 TRANSFORM_TYPE="affine"
 WEIGHTED_KP_ALIGN="power"
@@ -25,7 +30,13 @@ LEARNING_RATE=1e-3
 # Construct job name dynamically (matches your original job name string)
 JOB_NAME="${JOB_NAME_PREFIX}_numlevels${NUM_LEVELS_FOR_UNET}_${TRAINING_MODE}_training_${NUM_KEYPOINTS}_${WEIGHTED_KP_ALIGN}_weighted_lr${LEARNING_RATE}_loss${LOSS_FN}_transform${TRANSFORM_TYPE}"
 
+RESUME_FLAGS=()
+if [[ "${RESUME:-0}" == "1" ]]; then
+    RESUME_FLAGS=(--resume_latest)
+fi
+
 python /midtier/sablab/scratch/alm4065/keymorph/scripts/run.py \
+    "${RESUME_FLAGS[@]}" \
     --run_mode pretrain \
     --job_name ${JOB_NAME} \
     --align_keypoints_in_real_world_coords \
@@ -46,4 +57,4 @@ python /midtier/sablab/scratch/alm4065/keymorph/scripts/run.py \
     --use_wandb \
     --wandb_kwargs project=keymorph name=${JOB_NAME} dir=/midtier/sablab/scratch/alm4065/wandb/ \
     --lr $LEARNING_RATE \
-    --epochs 15000
+    --epochs "$EPOCHS"

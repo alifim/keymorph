@@ -13,13 +13,21 @@ from torch.utils.data import DataLoader, Dataset
 from dataset.utils import KeyMorphDataset
 
 
+def assign_group(image_path, seed):
+    """Stable A/B group from the image file name, independent of where the dataset lives."""
+    digest = hashlib.sha256(f"{seed}:{Path(image_path).name}".encode()).digest()
+    return "A" if digest[0] % 2 == 0 else "B"
+
+
 class OASISPairs(Dataset):
     """Load fresh subjects for each pair, without caching volumes across pairs."""
 
-    def __init__(self, subjects, transform=None, pairs=None):
+    def __init__(self, subjects, transform=None, pairs=None, spacings=None):
         self.subjects = subjects
         self.transform = transform
         self.pairs = pairs
+        # Per-subject target spacing in canonical (RAS) axis order, or None to keep 1 mm.
+        self.spacings = spacings
 
     def __len__(self):
         return len(self.pairs) if self.pairs is not None else len(self.subjects) * (len(self.subjects) - 1)
@@ -37,6 +45,12 @@ class OASISPairs(Dataset):
             subject = deepcopy(self.subjects[subject_index])
             subject["modality"] = modality
             subject.load()
+            spacing = self.spacings[subject_index] if self.spacings is not None else None
+            if spacing is not None:
+                # Reorient first so (x, y, z) means (R, A, S): z is axial slice thickness,
+                # y is coronal. The model maps predictions back to the original grid via the
+                # resampled image's affine (scripts/oasis_benchmark.py:frame_transforms).
+                subject = tio.Resample(tuple(spacing))(tio.ToCanonical()(subject))
             if self.transform is not None:
                 subject = self.transform(subject)
             result.append(subject)
@@ -46,8 +60,15 @@ class OASISPairs(Dataset):
 class OASISDataset(KeyMorphDataset):
     num_seg_classes = 36  # Channel i always corresponds to anatomical label i.
 
-    def __init__(self, data_root):
+    def __init__(self, data_root, group_spacings=None, group_seed=23):
+        """group_spacings: optional {"A": (x, y, z), "B": (x, y, z)} target spacing in mm.
+
+        Each subject (train and validation alike) is assigned to group A or B by
+        `assign_group`, and resampled to that group's spacing when loaded.
+        """
         self.data_root = Path(data_root).resolve()
+        self.group_spacings = group_spacings
+        self.group_seed = group_seed
         train_csv = self.data_root / "train_subjects.csv"
         val_csv = self.data_root / "val_pairs.csv"
         if not train_csv.is_file() or not val_csv.is_file():
@@ -125,6 +146,21 @@ class OASISDataset(KeyMorphDataset):
                 pair.append(val_indices[path])
             self.val_pairs.append(tuple(pair))
         self.seg_available = True
+        self.train_spacings = self._spacings(self.train_subjects)
+        self.val_spacings = self._spacings(self.val_subjects)
+
+    def _spacings(self, subjects):
+        if self.group_spacings is None:
+            return None
+        return [self.group_spacings[assign_group(subject["img"].path, self.group_seed)] for subject in subjects]
+
+    def group_counts(self):
+        """{"train": {"A": n, "B": n}, "val": {...}} for logging the split."""
+        counts = {}
+        for split, subjects in (("train", self.train_subjects), ("val", self.val_subjects)):
+            groups = [assign_group(subject["img"].path, self.group_seed) for subject in subjects]
+            counts[split] = {group: groups.count(group) for group in ("A", "B")}
+        return counts
 
     def get_subjects(self, train):
         if train:
@@ -135,7 +171,8 @@ class OASISDataset(KeyMorphDataset):
     def get_train_val_loaders(self, batch_size, num_workers, mix_modalities, train_transform,
                               val_transform=None, val_ratio=0.1, seed=23):
         # The official split replaces the generic random split, including val_ratio.
-        train_loader = DataLoader(OASISPairs(self.train_subjects, train_transform), batch_size=batch_size,
+        train_loader = DataLoader(OASISPairs(self.train_subjects, train_transform, spacings=self.train_spacings),
+                                  batch_size=batch_size,
                                   num_workers=num_workers, shuffle=True, generator=torch.Generator().manual_seed(seed))
         val_loader = self.get_test_loaders(batch_size, num_workers, val_transform, [])
         return train_loader, val_loader
@@ -143,5 +180,5 @@ class OASISDataset(KeyMorphDataset):
     def get_test_loaders(self, batch_size, num_workers, transform, list_of_mods):
         # Local evaluation uses the labeled official validation pairs. Hidden test
         # subjects have no public labels and are not included in these loaders.
-        return DataLoader(OASISPairs(self.val_subjects, transform, self.val_pairs),
+        return DataLoader(OASISPairs(self.val_subjects, transform, self.val_pairs, self.val_spacings),
                           batch_size=batch_size, num_workers=num_workers, shuffle=False)

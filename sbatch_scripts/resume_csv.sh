@@ -12,7 +12,7 @@
 set -euo pipefail
 
 if (( $# != 1 )); then
-    echo "Usage: sbatch --chdir=.. $0 /path/to/training/checkpoints/model.pth.tar" >&2
+    echo "Usage: [EPOCHS=N] sbatch --chdir=.. $0 /path/to/training/checkpoints/model.pth.tar" >&2
     exit 2
 fi
 
@@ -109,6 +109,10 @@ command=(
     --save_dir "$SAVE_DIR"
     "${model_flags[@]}"
 )
+# Override the inherited epoch count (argparse keeps the last --epochs), e.g. EPOCHS=4225.
+if [[ -n "${EPOCHS:-}" ]]; then
+    command+=(--epochs "$EPOCHS")
+fi
 if [[ "${RESUME_DRY_RUN:-0}" == "1" ]]; then
     printf '%q ' "${command[@]}"
     printf '\n'
