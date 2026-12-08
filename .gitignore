@@ -8,12 +8,16 @@ __pycache__/
 # Experiments
 experiments/
 results/
+experiments_JSON/
+experiments_JSON.zip
+*_results.csv
 
 # Images
 scripts/*.png
 
 # Dataset
 dataset/*.csv
+dataset/*.xlsx
 dataset/abdominal_mri
 dataset/oasis_l2r2021
 
