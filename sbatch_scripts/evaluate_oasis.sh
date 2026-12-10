@@ -2,7 +2,7 @@
 #SBATCH --job-name=EvalOASIS
 #SBATCH --nodes=1
 #SBATCH --cpus-per-task=8
-#SBATCH --time=02:00:00
+#SBATCH --time=72:00:00
 #SBATCH --mem=64G
 #SBATCH --gres=gpu:a40:1
 #SBATCH --partition=sablab-gpu

@@ -2,7 +2,7 @@
 #SBATCH --job-name=TrainOASIS
 #SBATCH --nodes=1
 #SBATCH --cpus-per-task=8
-#SBATCH --time=06:00:00 # the check stage finishes in minutes; train (2000 epochs) needs ~2-3h on an A40
+#SBATCH --time=72:00:00
 #SBATCH --mem=64G
 #SBATCH --gres=gpu:a40:1
 #SBATCH --partition=sablab-gpu
@@ -46,6 +46,16 @@ esac
 
 # Optional resolution experiment: resample subject groups A and B to (R, A, S) spacings, e.g.
 #   GROUP_A="1 1 2" GROUP_B="1 2 1" sbatch --time=12:00:00 train_oasis.sh CKPT rkm train
+# Continue a run that hit its time limit from its newest epoch checkpoint (same folder,
+# job name and group spacings, read from the run's own args.json):
+#   RESUME_DIR=experiments/train_RKM_OASIS_64keypoints/__training__train_... sbatch train_oasis.sh CKPT rkm train
+RESUME_DIR="${RESUME_DIR:-}"
+if [[ -n "$RESUME_DIR" ]]; then
+    RESUME_DIR="$(realpath -- "$RESUME_DIR")"
+    [[ -f "$RESUME_DIR/args.json" ]] || { echo "Missing $RESUME_DIR/args.json" >&2; exit 1; }
+    [[ "$STAGE" == "train" ]] || { echo "RESUME_DIR requires the train stage" >&2; exit 2; }
+    [[ -z "${GROUP_A:-}${GROUP_B:-}" ]] || { echo "With RESUME_DIR, group spacings come from the run; unset GROUP_A/GROUP_B" >&2; exit 2; }
+fi
 GROUP_FLAGS=()
 GROUP_TAG=""
 if [[ -n "${GROUP_A:-}" || -n "${GROUP_B:-}" ]]; then
@@ -75,11 +85,11 @@ RUN_ID="${SLURM_JOB_ID:-$(date -u +%Y%m%dT%H%M%SZ)}"
 
 # Copy the pretrained architecture. OASIS training uses Dice and the explicit
 # transform above; its optimizer starts fresh. KM/RKM share all other settings.
-metadata=$(python - "$ROOT" "$ARGS_FILE" "$MODEL" "$STAGE" "$TRANSFORM_TYPE" "$RUN_ID" "$GROUP_TAG" <<'PY'
+metadata=$(python - "$ROOT" "$ARGS_FILE" "$MODEL" "$STAGE" "$TRANSFORM_TYPE" "$RUN_ID" "$GROUP_TAG" "$RESUME_DIR" <<'PY'
 import json
 import sys
 
-root, args_file, model, stage, transform, run_id, group_tag = sys.argv[1:]
+root, args_file, model, stage, transform, run_id, group_tag, resume_dir = sys.argv[1:]
 with open(args_file) as file:
     saved = json.load(file)
 required = (
@@ -100,8 +110,29 @@ def emit(key, value):
 
 label = model.upper()
 folder = "train_checks" if stage == "check" else "train"
-emit("job_name", f"{stage}_{label}_OASIS_{saved['num_keypoints']}keypoints_lossdice_transform{transform}_augstrategybaseline{group_tag}_{run_id}")
-emit("save_dir", f"{root}/experiments/{folder}_{label}_OASIS_{saved['num_keypoints']}keypoints")
+if resume_dir:
+    with open(f"{resume_dir}/args.json") as file:
+        run = json.load(file)
+    if run.get("train_dataset") != "oasis" or run.get("run_mode") != "train":
+        raise SystemExit("RESUME_DIR must be an OASIS training run")
+    if bool(run.get("align_keypoints_in_real_world_coords")) != (model == "rkm"):
+        raise SystemExit(f"RESUME_DIR is not a {label} run")
+    if run.get("transform_type") != transform or run.get("num_keypoints") != saved["num_keypoints"]:
+        raise SystemExit("RESUME_DIR was trained with a different transform or keypoint count")
+    emit("job_name", run["job_name"])
+    emit("save_dir", run["save_dir"])
+    for group in ("a", "b"):
+        spacing = run.get(f"oasis_group_{group}_spacing")
+        if spacing:
+            print(f"--oasis_group_{group}_spacing")
+            for value in spacing:
+                print(value)
+    if run.get("oasis_group_seed") is not None:
+        emit("oasis_group_seed", run["oasis_group_seed"])
+    print("--resume_latest")
+else:
+    emit("job_name", f"{stage}_{label}_OASIS_{saved['num_keypoints']}keypoints_lossdice_transform{transform}_augstrategybaseline{group_tag}_{run_id}")
+    emit("save_dir", f"{root}/experiments/{folder}_{label}_OASIS_{saved['num_keypoints']}keypoints")
 for key in required[:-2]:
     if saved[key] is not None:
         emit(key, saved[key])
