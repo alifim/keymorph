@@ -27,7 +27,11 @@ LOSS_FN="mse"
 TRANSFORM_TYPE="affine"
 WEIGHTED_KP_ALIGN="power"
 TRAINING_MODE="same_mod"
-LEARNING_RATE=1e-3
+# Match the recipe of the 64/128 keypoint backbones every training run loads
+# (omt4002 .../pretraining_real_world_coordinates/__pretrain__pretrain_noaffineaug_ax_and_cor_*),
+# so backbones differ only in keypoint count.
+LEARNING_RATE=3e-6
+DATA_PATH=/home/omt4002/keymorph/abdominal_scripts/abdominal_data_paired_same_mod.csv
 
 # Construct job name dynamically (matches your original job name string)
 JOB_NAME="${JOB_NAME_PREFIX}_numlevels${NUM_LEVELS_FOR_UNET}_${TRAINING_MODE}_training_${NUM_KEYPOINTS}_${WEIGHTED_KP_ALIGN}_weighted_lr${LEARNING_RATE}_loss${LOSS_FN}_transform${TRANSFORM_TYPE}"
@@ -47,7 +51,7 @@ python /midtier/sablab/scratch/alm4065/keymorph/scripts/run.py \
     --loss_fn $LOSS_FN \
     --transform_type $TRANSFORM_TYPE \
     --train_dataset csv \
-    --data_path /midtier/sablab/scratch/alm4065/keymorph/dataset/new_data_pairs_preprocessed.csv \
+    --data_path "$DATA_PATH" \
     --save_dir /midtier/sablab/scratch/alm4065/keymorph/experiments/pretrain_AbdominalMRI \
     --visualize \
     --use_amp \
