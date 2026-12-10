@@ -4,7 +4,7 @@
 #SBATCH --cpus-per-task=16
 #SBATCH --time=3-00:00:00
 #SBATCH --mem=64G
-#SBATCH --gres=gpu:a100:1
+#SBATCH --gres=gpu:a40:1
 #SBATCH --partition=sablab-gpu
 #SBATCH --output=./job_out/%j-csv-resume.out
 #SBATCH --error=./job_err/%j-csv-resume.err
@@ -27,6 +27,8 @@ TRAIN_ARGS="$TRAIN_DIR/args.json"
 }
 
 source "$ROOT/.venv/bin/activate"
+# Reuse fragmented GPU memory; large volumes otherwise fail on 44 GB A40s.
+export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
 export OMP_NUM_THREADS="${SLURM_CPUS_PER_TASK:-16}"
 export MKL_NUM_THREADS="$OMP_NUM_THREADS"
 export PYTHONUNBUFFERED=1

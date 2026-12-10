@@ -2,9 +2,9 @@
 #SBATCH --job-name=TrainOASIS
 #SBATCH --nodes=1
 #SBATCH --cpus-per-task=8
-#SBATCH --time=00:30:00
+#SBATCH --time=06:00:00 # the check stage finishes in minutes; train (2000 epochs) needs ~2-3h on an A40
 #SBATCH --mem=64G
-#SBATCH --gres=gpu:1
+#SBATCH --gres=gpu:a40:1
 #SBATCH --partition=sablab-gpu
 #SBATCH --output=./job_out/%j-oasis-train.out
 #SBATCH --error=./job_err/%j-oasis-train.err
@@ -33,7 +33,6 @@ case "$STAGE" in
         training_flags=(--training_check --early_stop_val_subjects 1 --log_interval 1)
         ;;
     train)
-        # Request a longer Slurm allocation with sbatch --time before full training.
         EPOCHS=2000
         STEPS_PER_EPOCH=8
         training_flags=(--log_interval 25)
@@ -67,6 +66,8 @@ for required_path in "$LOAD_PATH" "$ARGS_FILE" "$DATA_PATH/train_subjects.csv" "
 done
 
 source "$ROOT/.venv/bin/activate"
+# Reuse fragmented GPU memory; large volumes otherwise fail on 44 GB A40s.
+export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
 export OMP_NUM_THREADS="${SLURM_CPUS_PER_TASK:-8}"
 export MKL_NUM_THREADS="$OMP_NUM_THREADS"
 export PYTHONUNBUFFERED=1

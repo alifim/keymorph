@@ -4,7 +4,7 @@
 #SBATCH --cpus-per-task=8
 #SBATCH --time=02:00:00
 #SBATCH --mem=64G
-#SBATCH --gres=gpu:1
+#SBATCH --gres=gpu:a40:1
 #SBATCH --partition=sablab-gpu
 #SBATCH --output=./job_out/%j-oasis-eval.out
 #SBATCH --error=./job_err/%j-oasis-eval.err
@@ -12,7 +12,7 @@
 set -euo pipefail
 
 if (( $# < 2 || $# > 3 )); then
-    echo "Usage: sbatch $0 /path/to/checkpoint.pth.tar {km|rkm} [number_of_pairs=1]" >&2
+    echo "Usage: sbatch $0 /path/to/checkpoint.pth.tar {km|rkm} [number_of_pairs=19]" >&2
     exit 2
 fi
 
@@ -20,7 +20,7 @@ ROOT="/midtier/sablab/scratch/alm4065/keymorph"
 cd "$ROOT"
 LOAD_PATH="$1"
 MODEL="${2,,}"
-NUM_PAIRS="${3:-1}"
+NUM_PAIRS="${3:-19}"
 case "$MODEL" in
     km|rkm) ;;
     *) echo "Model must be km or rkm" >&2; exit 2 ;;
@@ -36,6 +36,8 @@ if [[ ! -f "$LOAD_PATH" || ! -f "$ARGS_FILE" ]]; then
 fi
 
 source "$ROOT/.venv/bin/activate"
+# Reuse fragmented GPU memory; large volumes otherwise fail on 44 GB A40s.
+export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
 export OMP_NUM_THREADS="${SLURM_CPUS_PER_TASK:-8}"
 export MKL_NUM_THREADS="$OMP_NUM_THREADS"
 export PYTHONUNBUFFERED=1

@@ -10,6 +10,7 @@ experiments/
 results/
 experiments_JSON/
 experiments_JSON.zip
+*.tar.gz
 *_results.csv
 
 # Images

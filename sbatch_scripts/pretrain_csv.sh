@@ -5,12 +5,14 @@
 #SBATCH --cpus-per-task=16
 #SBATCH --time=72:00:00 # set this time according to your need
 #SBATCH --mem=64GB # how much RAM will your notebook consume?
-#SBATCH --gres=gpu:1 # if you need to use a GPU
+#SBATCH --gres=gpu:a40:1 # if you need to use a GPU
 #SBATCH -p sablab-gpu # specify partition
 #SBATCH -o ./job_out/%j-pretrain.out
 #SBATCH -e ./job_err/%j-pretrain.err
 
 source /midtier/sablab/scratch/alm4065/keymorph/.venv/bin/activate
+# Reuse fragmented GPU memory; large volumes otherwise fail on 44 GB A40s.
+export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
 
 # Usage: sbatch pretrain_csv.sh [num_keypoints=64] [epochs=15000]
 # Continue a run that hit the time limit (same arguments, newest checkpoint in its folder):

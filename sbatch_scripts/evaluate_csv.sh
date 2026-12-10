@@ -5,7 +5,7 @@
 #SBATCH --cpus-per-task=16
 #SBATCH --time=72:00:00 # set this time according to your need
 #SBATCH --mem=64GB # how much RAM will your notebook consume?
-#SBATCH --gres=gpu:1 # if you need to use a GPU
+#SBATCH --gres=gpu:a40:1 # if you need to use a GPU
 #SBATCH -p sablab-gpu # specify partition
 #SBATCH -o ./job_out/%j-eval.out
 #SBATCH -e ./job_err/%j-eval.err
@@ -33,6 +33,8 @@ if [[ ! -f "$LOAD_PATH" || ! -f "$TRAIN_ARGS" || ! -f "$DATA_PATH" ]]; then
 fi
 
 source "$ROOT/.venv/bin/activate"
+# Reuse fragmented GPU memory; large volumes otherwise fail on 44 GB A40s.
+export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
 
 # Read the training settings and emit one command-line argument per line.
 metadata=$(python - "$ROOT" "$TRAIN_ARGS" "$DATASET" <<'PY'
