@@ -48,6 +48,9 @@ from pathlib import Path
 args_file, job_name = sys.argv[1:]
 with open(args_file) as file:
     saved = json.load(file)
+# Runs from before --aug_strategy existed recorded no value; "baseline" is its
+# default and the recipe those runs are reported under.
+saved.setdefault("aug_strategy", "baseline")
 required = (
     "num_keypoints", "loss_fn", "transform_type", "data_path", "batch_size",
     "backbone", "num_levels_for_unet", "num_truncated_layers_for_truncatedunet",
