@@ -60,15 +60,18 @@ class OASISPairs(Dataset):
 class OASISDataset(KeyMorphDataset):
     num_seg_classes = 36  # Channel i always corresponds to anatomical label i.
 
-    def __init__(self, data_root, group_spacings=None, group_seed=23):
+    def __init__(self, data_root, group_spacings=None, group_seed=23, all_val_pairs=False):
         """group_spacings: optional {"A": (x, y, z), "B": (x, y, z)} target spacing in mm.
 
         Each subject (train and validation alike) is assigned to group A or B by
         `assign_group`, and resampled to that group's spacing when loaded.
+        all_val_pairs: test loaders yield every ordered pair of the validation
+        subjects instead of the official Learn2Reg pairs.
         """
         self.data_root = Path(data_root).resolve()
         self.group_spacings = group_spacings
         self.group_seed = group_seed
+        self.all_val_pairs = all_val_pairs
         train_csv = self.data_root / "train_subjects.csv"
         val_csv = self.data_root / "val_pairs.csv"
         if not train_csv.is_file() or not val_csv.is_file():
@@ -180,5 +183,9 @@ class OASISDataset(KeyMorphDataset):
     def get_test_loaders(self, batch_size, num_workers, transform, list_of_mods):
         # Local evaluation uses the labeled official validation pairs. Hidden test
         # subjects have no public labels and are not included in these loaders.
-        return DataLoader(OASISPairs(self.val_subjects, transform, self.val_pairs, self.val_spacings),
+        pairs = self.val_pairs
+        if self.all_val_pairs:
+            count = len(self.val_subjects)
+            pairs = [(f, m) for f in range(count) for m in range(count) if f != m]
+        return DataLoader(OASISPairs(self.val_subjects, transform, pairs, self.val_spacings),
                           batch_size=batch_size, num_workers=num_workers, shuffle=False)

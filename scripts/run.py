@@ -183,6 +183,12 @@ def parse_args():
         help="OASIS only: seed for the deterministic A/B subject split",
     )
     parser.add_argument(
+        "--oasis_all_val_pairs",
+        action="store_true",
+        help="OASIS eval only: score every ordered pair of the validation subjects "
+             "instead of the official Learn2Reg pairs (no submission is written)",
+    )
+    parser.add_argument(
         "--mix_modalities",
         action="store_true",
         help="Whether or not to mix modalities amongst image pairs",
@@ -305,6 +311,8 @@ def parse_args():
     args = parser.parse_args()
     if args.training_check and (args.run_mode != "train" or args.train_dataset != "oasis"):
         parser.error("--training_check requires --run_mode train --train_dataset oasis")
+    if args.oasis_all_val_pairs and (args.run_mode != "eval" or args.train_dataset != "oasis"):
+        parser.error("--oasis_all_val_pairs requires --run_mode eval --train_dataset oasis")
     group_spacings = (args.oasis_group_a_spacing, args.oasis_group_b_spacing)
     if any(spacing is not None for spacing in group_spacings):
         if args.train_dataset != "oasis":
@@ -383,7 +391,8 @@ def get_data(train_transform, val_transform, args):
         if args.oasis_group_a_spacing is not None:
             group_spacings = {"A": tuple(args.oasis_group_a_spacing), "B": tuple(args.oasis_group_b_spacing)}
         dataset = oasis_dataset.OASISDataset(args.data_path, group_spacings=group_spacings,
-                                             group_seed=args.oasis_group_seed)
+                                             group_seed=args.oasis_group_seed,
+                                             all_val_pairs=args.oasis_all_val_pairs)
         if group_spacings is not None:
             print(f"OASIS group spacings {group_spacings}, subjects per group {dataset.group_counts()}")
     else:
